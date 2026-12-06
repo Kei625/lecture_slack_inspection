@@ -38,3 +38,7 @@ video*.txt
 
 # macOS
 .DS_Store
+
+# 手元の環境設定（direnv）
+.envrc
+.envrc.local
