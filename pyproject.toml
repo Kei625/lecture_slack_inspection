@@ -1,0 +1,71 @@
+[project]
+name = "lecture-slack-inspection"
+version = "0.1.0"
+description = "Slack 監視 App（違反投稿の LLM 検知）。AIエンジニアリング実践講座 2026 PJT04 のフォーク"
+readme = "README.md"
+license = "Apache-2.0"
+# Lambda の実行環境は 3.12、pytest の CI は 3.13
+requires-python = ">=3.12,<3.14"
+
+# Lambda の実行時の依存（lambda/requirements.txt と同じ版）
+dependencies = [
+    "boto3==1.42.48",
+    "openai==2.20.0",
+    "requests==2.32.5",
+    "slack_sdk==3.40.0",
+]
+
+[dependency-groups]
+# テスト（requirements.txt に含まれていたもの）
+dev = [
+    "pytest==9.0.2",
+    "pytest-mock==3.15.1",
+    "jsonschema==4.26.0",
+]
+# 評価（evals/promptfoo の load_dataset.py などが使う）
+eval = [
+    "pyyaml>=6.0",
+]
+
+[tool.uv]
+# アプリ本体はパッケージとしてビルドしない（Lambda のコンテナに lambda/ を直接コピーするため）
+package = false
+# uv sync で既定で入れるグループ
+default-groups = ["dev", "eval"]
+# 間接的な依存も、元の requirements.txt と同じ版に固定する
+constraint-dependencies = [
+    "annotated-types==0.7.0",
+    "anyio==4.12.1",
+    "attrs==25.4.0",
+    "botocore==1.42.49",
+    "certifi==2026.1.4",
+    "charset-normalizer==3.4.4",
+    "colorama==0.4.6",
+    "distro==1.9.0",
+    "h11==0.16.0",
+    "httpcore==1.0.9",
+    "httpx==0.28.1",
+    "idna==3.11",
+    "iniconfig==2.3.0",
+    "jiter==0.13.0",
+    "jmespath==1.1.0",
+    "jsonschema-specifications==2025.9.1",
+    "packaging==26.0",
+    "pluggy==1.6.0",
+    "pydantic==2.12.5",
+    "pydantic_core==2.41.5",
+    "Pygments==2.19.2",
+    "python-dateutil==2.9.0.post0",
+    "referencing==0.37.0",
+    "rpds-py==0.30.0",
+    "s3transfer==0.16.0",
+    "six==1.17.0",
+    "sniffio==1.3.1",
+    "tqdm==4.67.3",
+    "typing-inspection==0.4.2",
+    "typing_extensions==4.15.0",
+    "urllib3==2.6.3",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -55,3 +55,23 @@ python -m pip install -r requirements.txt
 # Synth（テンプレ生成）
 npx aws-cdk@2 synth
 ```
+
+
+## セットアップ（macOS / Linux・uv）
+
+[uv](https://docs.astral.sh/uv/) を使う場合。仮想環境は `infra/.venv`（リポジトリ直下の `.venv` とは別）に作ります。
+
+```bash
+cd infra
+
+uv venv --python 3.12 .venv
+uv pip install -r requirements.txt
+
+# cdk.json は `python app.py` を実行するため、この環境を有効にしておく
+source .venv/bin/activate
+
+# Synth（テンプレ生成）
+npx aws-cdk@2 synth
+
+deactivate
+```
