@@ -7,6 +7,13 @@ from pathlib import Path
 import pytest
 from unittest.mock import MagicMock
 
+# 手元の AWS 設定（.envrc の AWS_PROFILE など）をテストに持ち込まない。
+# common/secret_manager.py は import 時に boto3.client("ssm") を作るため、
+# 存在しないプロファイルでは収集時に失敗し、存在すれば本物の認証情報で動いてしまう。
+for _var in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN"):
+    os.environ.pop(_var, None)
+os.environ["AWS_ACCESS_KEY_ID"] = "testing"
+os.environ["AWS_SECRET_ACCESS_KEY"] = "testing"
 os.environ.setdefault("AWS_DEFAULT_REGION", "ap-northeast-1")
 os.environ.setdefault("AWS_REGION", "ap-northeast-1")
 # -----------------------------
