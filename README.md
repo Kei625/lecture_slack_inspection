@@ -194,29 +194,36 @@ CDK のパラメータの既定値は `OpenAIModel=gpt-4o-mini`・`DetectionMode
 ## 開発の手順
 
 ### 開発環境（uv）
-手元の開発には [uv](https://docs.astral.sh/uv/) の仮想環境を使います。依存は固定版の `requirements*.txt` のままです（`lambda/Dockerfile` と CI は pip でこれを入れるため）。`pyproject.toml`・`uv.lock` は使いません。
+手元の開発には [uv](https://docs.astral.sh/uv/) のプロジェクト機能を使います。リポジトリ直下の `.venv` の依存は `pyproject.toml` と `uv.lock` が正で、Python の版は `.python-version`（3.12）で固定しています。`uv sync` で、Lambda の実行時の依存と `dev`（pytest など）・`eval`（pyyaml）のグループが入ります。`lambda/Dockerfile` と CI は pip で `requirements*.txt` を入れるため（`uv.lock` は読まない）、`requirements*.txt` も残しています。
 
 | 仮想環境 | Python | 入れるもの | 用途 |
 |---|---|---|---|
-| `.venv/`（リポジトリ直下） | 3.12（Lambda の実行環境と同じ） | `requirements.txt` と `pyyaml` | pytest・評価（promptfoo）・手元のスクリプト |
-| `infra/.venv/` | 3.12 | `infra/requirements.txt` | CDK |
+| `.venv/`（リポジトリ直下） | 3.12（Lambda の実行環境と同じ） | `uv sync`（`pyproject.toml`・`uv.lock`） | pytest・評価（promptfoo）・手元のスクリプト |
+| `infra/.venv/` | 3.12 | `infra/requirements.txt`（uv のプロジェクトには含めない） | CDK |
 
 ```bash
 # 前提（macOS）: brew install uv node
-uv python install 3.12
-uv venv --python 3.12 .venv
-uv pip install -r requirements.txt pyyaml
+uv sync                       # .venv を uv.lock のとおりに作る・揃える
+bash scripts/check_env.sh     # 任意: ツール・.venv と uv.lock の一致・テスト・AWS／Bedrock を確かめる
 ```
-`pip install` は直接使わず、`uv pip install` と `uv run` を使います（どちらも、今のディレクトリか親ディレクトリにある `.venv` を使う）。依存を足すときは `requirements.txt` に版を固定して書き、Lambda の実行時に使うものは `lambda/requirements.txt` にも書きます。
+`pip install` は直接使わず、`uv sync` と `uv run` を使います（`uv run` は実行の前に `.venv` を `uv.lock` に揃える）。直下の `.venv` に `uv pip install` で入れたものは、次の `uv sync` で消えます。
+
+依存を足すときは、次の 3 か所を同じ版で揃えます。
+
+- `pyproject.toml`・`uv.lock`: `uv add <パッケージ>==<版>`（テストだけで使うものは `uv add --group dev <パッケージ>==<版>`）
+- `requirements.txt`（CI の pytest 用）: 間接的な依存まで固定した一覧なので、新しく増えた間接的な依存も書き、`pyproject.toml` の `constraint-dependencies` にも足す
+- `lambda/requirements.txt`（Lambda のイメージ用）: Lambda の実行時に使うものだけ
+
+`uv lock --check` で、`uv.lock` が `pyproject.toml` と合っているかを確かめられます。
 
 ### テスト
 ```bash
 uv run pytest tests/
 
-# CI と同じ Python 3.13 で確かめる（使い捨ての環境）
-uv run --isolated --python 3.13 --with-requirements requirements.txt pytest tests/ -q
+# CI と同じ Python 3.13・同じ依存（uv.lock ではなく requirements.txt）で確かめる（使い捨ての環境）
+uv run --no-project --isolated --python 3.13 --with-requirements requirements.txt pytest tests/ -q
 ```
-CI（`.github/workflows/test_lambda.yml`）は Python 3.13 で `pytest tests/` を実行します。
+CI（`.github/workflows/test_lambda.yml`）は Python 3.13 で `requirements.txt` を pip で入れ、`pytest tests/` を実行します。
 
 ### 判定の評価
 ```bash

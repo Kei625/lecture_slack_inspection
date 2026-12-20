@@ -35,6 +35,11 @@ video*.txt
 
 # Claude の作業ルール・設定・記録（commit しない。手元で使う）
 .claude/
+CLAUDE.local.md
+
+# Codex の個人用の指示とサブエージェント
+/AGENTS.override.md
+/.codex/agents/
 
 # macOS
 .DS_Store

@@ -39,8 +39,9 @@ jobs:
             python -m pip install -r requirements-dev.txt
           fi
 
-          # Ensure test deps exist even if requirements files are missing/incomplete
-          python -m pip install -U pytest pytest-mock jsonschema
+          # Test deps (pytest, pytest-mock, jsonschema) are pinned in requirements.txt.
+          # Do not upgrade them here, so CI matches the local
+          # `uv run --no-project --isolated --python 3.13 --with-requirements requirements.txt` run.
 
       - name: Run tests
         shell: bash

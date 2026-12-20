@@ -8,62 +8,27 @@ When this file and the code disagree, the code wins. For detection, the source o
 
 Slack post compliance inspection bot for the UTokyo Matsuo-Iwasawa Lab. Six AWS Lambda functions (Python 3.12, Docker images) deployed via AWS CDK. Slack events trigger `app_inspect`, which judges the post with an LLM against the prohibited-conduct articles (`lambda/common/data/articles.json`, 31 articles, plus per-workspace local rules); `app_alert` handles admin approve/dismiss buttons; `app_remind` runs on a schedule; `app_batch` (past-message bulk scan) is invoked manually; `app_oauth` handles workspace installation; `app_admin` maintains the OAuth team allowlist.
 
-## Repository layout
-
-```
-lecture_slack_inspection/
-├── .github/
-│   ├── ISSUE_TEMPLATE/, PULL_REQUEST_TEMPLATE.md
-│   └── workflows/         # test_lambda.yml (pytest), cdk-synth.yml, deploy.yml (manual)
-├── contracts/
-│   ├── schemas/           # JSON Schema (alert button value)
-│   └── fixtures/          # Slack event / interactivity payloads used by tests
-├── docs/                  # Architecture, Block Kit, Lambda inputs, Notion schema
-│   ├── requirements/      # current_system.md, system_requirements.md, decisions.md, issues.md (ISS-01..34)
-│   └── research/          # Detection model migration notes (prices, design)
-├── evals/                 # Detection evaluation with promptfoo (see evals/README.md)
-│   └── promptfoo/         # promptfooconfig.yml, provider.py, harness.py, load_dataset.py, summarize.py
-├── infra/                 # AWS CDK (Python): app.py, stacks/infra_stack.py, tests/ (stale)
-├── lambda/
-│   ├── Dockerfile         # Shared image (public.ecr.aws/lambda/python:3.12)
-│   ├── requirements.txt   # Runtime deps (boto3, openai, requests, slack_sdk)
-│   ├── app_inspect/       # Event intake + violation detection
-│   ├── app_alert/         # Admin buttons (approve / dismiss / rewarn / close)
-│   ├── app_remind/        # Scheduled reminders and deadline handling
-│   ├── app_batch/         # Manual bulk scan of past messages
-│   ├── app_oauth/         # Slack OAuth install flow
-│   ├── app_admin/         # OAuth allowlist maintenance
-│   └── common/            # Notion, Slack, SSM, templates, health, observability, data/articles.json
-├── tests/
-│   ├── conftest.py
-│   ├── unit/              # Per-app unit tests
-│   ├── integration/       # A→B flow contract test
-│   └── repro/             # Characterization tests pinning known issues (ISS-xx)
-└── requirements.txt       # Root deps for tests (pinned; includes pytest, pytest-mock, jsonschema)
-```
-
-There is no `contracts/specs/` and no `prompt_engineering/` directory; specs live in `docs/`.
-
 ## Commands
 
 ### Python environment (uv)
 
-Local development uses [uv](https://docs.astral.sh/uv/) with plain virtual environments. Dependencies stay in the pinned `requirements*.txt` files, because `lambda/Dockerfile` and the CI workflows install them with `pip`; there is no `pyproject.toml` or `uv.lock`, so `uv` runs in non-project mode.
+Local development uses [uv](https://docs.astral.sh/uv/) in project mode: `pyproject.toml` and `uv.lock` are the source of truth for the root `.venv`, and `.python-version` pins 3.12. `pyproject.toml` declares the Lambda runtime deps, the `dev` group (pytest, pytest-mock, jsonschema) and the `eval` group (pyyaml); `uv sync` installs both groups by default, and `[tool.uv] constraint-dependencies` pins transitive deps to the same versions as `requirements.txt`. The pinned `requirements*.txt` files stay, because `lambda/Dockerfile` and the CI workflows install them with `pip` and never read `uv.lock`.
 
 | Environment | Python | Installs | Used for |
 |---|---|---|---|
-| `.venv/` (repository root) | 3.12 (same as the Lambda runtime) | `requirements.txt` + `pyyaml` | pytest, promptfoo evaluation (`PROMPTFOO_PYTHON`), local scripts |
-| `infra/.venv/` | 3.12 | `infra/requirements.txt` | CDK (`cdk.json` runs `python app.py`) |
+| `.venv/` (repository root) | 3.12 (same as the Lambda runtime) | `uv sync` (`pyproject.toml` + `uv.lock`) | pytest, promptfoo evaluation (`PROMPTFOO_PYTHON`), local scripts |
+| `infra/.venv/` | 3.12 | `uv pip install -r infra/requirements.txt` (not part of the uv project) | CDK (`cdk.json` runs `python app.py`) |
 
 Both are gitignored (`.venv/`).
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install -r requirements.txt pyyaml
+uv sync                    # creates/updates .venv to match uv.lock exactly
+bash scripts/check_env.sh  # optional: checks tools, .venv vs uv.lock, tests, AWS/Bedrock
 ```
 
-- Do not run bare `pip install`; it can target a different interpreter. Use `uv pip install` (it targets the nearest `.venv` in the current or a parent directory) and `uv run <command>` (it runs inside that `.venv`).
-- When adding a dependency, pin it in `requirements.txt` (tests and local runs) and, if Lambda code imports it at runtime, also in `lambda/requirements.txt` (the Docker image). Then run `uv pip install -r requirements.txt`.
+- Do not run bare `pip install`; it can target a different interpreter. Use `uv sync` and `uv run <command>` (it syncs `.venv` with `uv.lock` before running). Do not `uv pip install` into the root `.venv`: the next `uv sync` removes anything that is not in `uv.lock`.
+- `uv run` from any subdirectory, including `infra/`, finds the root `pyproject.toml` and uses the root `.venv`. For CDK, activate `infra/.venv` instead (see "Infrastructure").
+- When adding a dependency, keep three files in step with the same pinned version: `pyproject.toml` + `uv.lock` (`uv add <pkg>==<ver>` for runtime deps, `uv add --group dev <pkg>==<ver>` for test-only deps), `requirements.txt` (CI's pytest; it is a full pin list, so add new transitive deps too, and mirror them in `constraint-dependencies`), and, if Lambda code imports it at runtime, `lambda/requirements.txt` (the Docker image). `uv lock --check` verifies that `uv.lock` matches `pyproject.toml`.
 
 ### Tests (from the repository root)
 ```bash
@@ -71,8 +36,8 @@ uv run pytest tests/                                      # all tests
 uv run pytest tests/unit/test_app_inspect.py              # single test file
 uv run pytest tests/unit/test_app_inspect.py::test_name   # single test
 
-# Same Python as CI (3.13), in a throwaway environment
-uv run --isolated --python 3.13 --with-requirements requirements.txt pytest tests/ -q
+# Same Python (3.13) and same deps (requirements.txt, not uv.lock) as CI, in a throwaway environment
+uv run --no-project --isolated --python 3.13 --with-requirements requirements.txt pytest tests/ -q
 ```
 
 ### Detection evaluation (see `evals/README.md` for the full procedure and metrics)
@@ -99,7 +64,7 @@ deactivate
 ```
 The team standardizes on `npx aws-cdk@2` (see `infra/README.md`). `infra/tests/` is out of date (it still expects 2 Lambdas and the old SSM parameter names) and fails; CI does not run it — `cdk-synth.yml` runs `npx aws-cdk@2 synth` instead. Production deploys go through the manual `deploy.yml` workflow (`workflow_dispatch`).
 
-**Python versions differ by context:** Lambda runtime 3.12 (`lambda/Dockerfile`), pytest CI 3.13 (`test_lambda.yml`), CDK workflows 3.11 (`cdk-synth.yml`, `deploy.yml`). Local environments use 3.12; check CI compatibility with the `--isolated --python 3.13` command above.
+**Python versions differ by context:** Lambda runtime 3.12 (`lambda/Dockerfile`), pytest CI 3.13 (`test_lambda.yml`), CDK workflows 3.11 (`cdk-synth.yml`, `deploy.yml`). Local environments use 3.12 (`.python-version`; `pyproject.toml` allows `>=3.12,<3.14`); check CI compatibility with the `--no-project --isolated --python 3.13` command above.
 
 ## Architecture
 
@@ -195,10 +160,10 @@ Status lifecycle: `未対応` → `警告済み` → `期限超過` → `再警�
 
 ## Fork-specific rules (AI Engineering course 2026, PJT04)
 
-This repository is a personal fork used for the final project PJT04 (detection accuracy and multilingual support).
+This repository is a personal fork used for the final project PJT04 (detection accuracy and multilingual support). The plan, phases, overfitting rules and target metrics are in `docs/final_project/development_policy.md`; read it before starting a phase or choosing an improvement.
 
-- **Never push to, or open pull requests against, `matsuolab/lecture_slack_inspection` (`upstream`).** Push only to `origin` (the fork). The `upstream` remote is fetch-only.
-- Development is on macOS with uv (see "Python environment (uv)"). Use `uv run` / `uv pip`, never bare `pip`. Local environment variables (AWS profile and region, Bedrock model IDs, `DETECTION_MODE`, `PROMPTFOO_PYTHON`) are set in `.envrc` (direnv), which is gitignored; never put keys or tokens in it.
+- **Never push to, or open pull requests against, `matsuolab/lecture_slack_inspection` (`upstream`).** Push only to `origin` (the fork). The `upstream` remote is fetch-only: its push URL is set to `no_push`, so `git push upstream` fails. In a fresh clone, set this up with `git remote set-url --push upstream no_push` (`git remote -v` must show `upstream no_push (push)`).
+- Development is on macOS with uv (see "Python environment (uv)"). Use `uv sync` / `uv run` / `uv add` (and `uv pip` only for `infra/.venv`), never bare `pip`. Local environment variables (AWS profile and region, Bedrock model IDs, `DETECTION_MODE`, `PROMPTFOO_PYTHON`) are set in `.envrc` (direnv), which is gitignored; never put keys or tokens in it.
 - Run LLM judging on Amazon Bedrock (Amazon Nova Micro / Lite) in the course AWS environment. Keep the existing OpenAI modes working; add new modes or providers instead of replacing them, because existing tests mock the OpenAI client.
 - Compare every change against the Bedrock baseline with the same dataset and the same metrics (`summarize.py`), reported per language. Never trade more misses (lower recall) for fewer false positives.
 - Never commit the evaluation dataset, evaluation outputs, API keys, tokens, `.env*` files or real Slack posts.
