@@ -9,3 +9,4 @@
 - 判定を変えたら対応するテストを追加し、ルートで `uv run --locked pytest tests/ -q` を実行する。
 - 評価データ、評価結果、実際の投稿、認証情報、`.env*` はコミットしない。評価で `--share` を使わない。
 - push 先は `origin` のみ。`upstream` への push とプルリクエスト作成は禁止。
+- 評価データなどの原本と保存済みのベースラインを上書きしない。対象と出力先の決まりは、CLAUDE.md の「Fork-specific rules」に従う。

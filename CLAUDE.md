@@ -167,5 +167,7 @@ This repository is a personal fork used for the final project PJT04 (detection a
 - Run LLM judging on Amazon Bedrock (Amazon Nova Micro / Lite) in the course AWS environment. Keep the existing OpenAI modes working; add new modes or providers instead of replacing them, because existing tests mock the OpenAI client.
 - Compare every change against the Bedrock baseline with the same dataset and the same metrics (`summarize.py`), reported per language. Never trade more misses (lower recall) for fewer false positives.
 - Never commit the evaluation dataset, evaluation outputs, API keys, tokens, `.env*` files or real Slack posts.
+- Treat source data as read-only: the distributed evaluation dataset and its ground-truth labels, real Slack posts, Notion violation records, and CloudWatch log exports. Never overwrite, delete, move or rename the originals. Before running a command or script, check that its output path does not overlap with them.
+- Write converted evaluation data and evaluation results only to the locations given in the evaluation procedure (`evals/README.md`). When a saved baseline is in use, give the new run a different output path so that the baseline is not overwritten.
 - Keep `pytest tests/` passing and add tests for any changed detection logic.
 - One purpose per commit, with a message that says what changed.
