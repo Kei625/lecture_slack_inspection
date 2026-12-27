@@ -11,11 +11,14 @@ provider.py（promptfoo のプロバイダー）から使う。本番のコー�
   条文を None にするので、取りこぼしの分析のために残す
 - 判定の失敗の印。今のコードは判定の失敗を「違反なし」にし、理由が「LLM判定エラー」で始まる結果を返す（ISS-01）。
   評価では、これを "error" として「違反なし」と混ぜない
+- Amazon Bedrock での判定（provider="bedrock"）。本番のアダプター（common/bedrock_chat.py）を使い、スロットリングの
+  ときだけ待って再試行する。本番のアダプターは再試行しない
 - プロンプトは作業ツリーの版を使う（プロンプトを書き換えて改善を評価できるように）。prompts_from_head=True のときだけ
   HEAD の版を使う（このリポジトリの作業ツリーの judge_violation.txt が壊れていることがあるため。ISS-22）
 """
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -28,22 +31,20 @@ if str(REPO / "lambda") not in sys.path:
     sys.path.insert(0, str(REPO / "lambda"))
 
 import requests  # noqa: E402
+from botocore.exceptions import ClientError  # noqa: E402
 from openai import OpenAI  # noqa: E402
 
 import app_inspect.services.violation_detector as vd  # noqa: E402
+from common.bedrock_chat import BedrockChatClient  # noqa: E402
+from pricing import cost_of  # noqa: E402
 
 MODELS = {"decisions": "gpt-6-luna", "luna": "gpt-6-luna", "llm_score": "gpt-4o-mini"}
+BEDROCK_MODELS = {"luna": "apac.amazon.nova-lite-v1:0"}  # Bedrock で評価できる方式と既定のモデル
 ERROR_PREFIX = "LLM判定エラー"
 TRANSIENT_STATUS = {429, 500, 502, 503, 504}
 RETRY_WAIT_SEC = 3.0
 MAX_TRANSIENT_RETRIES = 3
-
-# USD / 100 万トークン（docs/research/20261013_detection_model_migration.md の 6.2）
-PRICES = {
-    ("decisions", "gpt-6-luna"): {"in": 0.10, "cached": 0.10, "out": 0.0},
-    ("chat", "gpt-6-luna"): {"in": 0.10, "cached": 0.01, "out": 0.50},
-    ("chat", "gpt-4o-mini"): {"in": 0.15, "cached": 0.075, "out": 0.60},
-}
+BEDROCK_THROTTLE_WAITS_SEC = (2, 4, 8, 16)
 
 _tl = threading.local()
 
@@ -76,9 +77,9 @@ class _Chat:
 class RecordingClient:
     """openai.OpenAI の代わり。ViolationDetector は api_key と chat.completions.create だけを使う"""
 
-    def __init__(self, real: OpenAI):
+    def __init__(self, real):
         self._real = real
-        self.api_key = real.api_key
+        self.api_key = getattr(real, "api_key", None)  # Bedrock のクライアントには無い
         self.chat = _Chat(real.chat)
 
 
@@ -173,22 +174,56 @@ def get_client(prompts_from_head: bool = False) -> RecordingClient:
     return _client
 
 
-def cost_of(calls: list[dict]) -> float:
-    total = 0.0
-    for c in calls:
-        p = PRICES.get((c.get("api"), c.get("model")))
-        if not p:
-            continue
-        cached = c.get("cached", 0) or 0
-        total += ((c.get("in", 0) - cached) * p["in"] + cached * p["cached"] + c.get("out", 0) * p["out"]) / 1e6
-    return total
+class _ThrottleRetryCompletions:
+    """Bedrock のスロットリングのときだけ、待って呼び直す。ほかのエラーはそのまま外に出す"""
+
+    def __init__(self, real):
+        self._real = real
+
+    def create(self, **kw):
+        for wait in BEDROCK_THROTTLE_WAITS_SEC:
+            try:
+                return self._real.create(**kw)
+            except ClientError as e:
+                if e.response.get("Error", {}).get("Code") != "ThrottlingException":
+                    raise
+                logging.warning("Bedrock throttled; retrying after %s seconds", wait)
+                time.sleep(wait)
+        return self._real.create(**kw)
+
+
+_bedrock_client = None
+
+
+def get_bedrock_client(prompts_from_head: bool = False) -> RecordingClient:
+    global _bedrock_client
+    with _client_lock:
+        if _bedrock_client is None:
+            install_patches(prompts_from_head)
+            real = BedrockChatClient()
+            real.chat.completions = _ThrottleRetryCompletions(real.chat.completions)
+            _bedrock_client = RecordingClient(real)
+    return _bedrock_client
+
+
+def _rounded_cost(calls: list[dict]) -> float | None:
+    cost = cost_of(calls)
+    return None if cost is None else round(cost, 7)
 
 
 def detect(text: str, mode: str = "decisions", model: str | None = None, retries: int = 2,
-           prompts_from_head: bool = False) -> dict:
+           prompts_from_head: bool = False, provider: str = "openai") -> dict:
     """本番の ViolationDetector で 1 投稿を判定し、評価用の結果を返す（判定の失敗は error に入る）"""
-    model = model or MODELS[mode]
-    client = get_client(prompts_from_head)
+    if provider == "bedrock":
+        if mode not in BEDROCK_MODELS:
+            raise ValueError(f"Bedrock で評価できる mode は {sorted(BEDROCK_MODELS)} だけです: {mode}")
+        model = model or BEDROCK_MODELS[mode]
+        client = get_bedrock_client(prompts_from_head)
+    elif provider == "openai":
+        model = model or MODELS[mode]
+        client = get_client(prompts_from_head)
+    else:
+        raise ValueError(f"provider は openai か bedrock です: {provider}")
     last_err = ""
     calls: list = []
     for attempt in range(retries + 1):
@@ -209,7 +244,7 @@ def detect(text: str, mode: str = "decisions", model: str | None = None, retries
         return {"error": None, "is_violation": bool(res.is_violation), "article_id": res.article_id,
                 "confidence": res.confidence, "method": res.method, "latency_sec": sec,
                 "attempts": attempt + 1, "p_warn": dec.get("p_warn"), "article_top3": dec.get("article_top3"),
-                "calls": calls, "cost_usd": round(cost_of(calls), 7)}
+                "calls": calls, "cost_usd": _rounded_cost(calls)}
     return {"error": last_err, "is_violation": None, "article_id": None, "confidence": None, "method": None,
             "latency_sec": None, "attempts": retries + 1, "p_warn": None, "article_top3": None,
-            "calls": calls, "cost_usd": round(cost_of(calls), 7)}
+            "calls": calls, "cost_usd": _rounded_cost(calls)}

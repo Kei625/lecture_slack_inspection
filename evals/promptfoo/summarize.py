@@ -18,6 +18,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from pricing import cost_of, missing_prices
+
 MAIN_LANGS = ["ja", "en", "zh", "ar", "fr", "sw"]
 TAGS = ["category", "degree", "intent", "noise", "length"]
 
@@ -163,10 +165,15 @@ def main() -> int:
     lat = [o["latency_sec"] for o in ok if o.get("latency_sec") is not None]
     if lat:
         print(f"- 判定時間（秒）: 中央値 {statistics.median(lat):.2f}、95 パーセンタイル {pct(lat, 0.95):.2f}、最大 {max(lat):.2f}")
-    warn_cost = [o["cost_usd"] for o in ok if o.get("is_violation")]
-    safe_cost = [o["cost_usd"] for o in ok if not o.get("is_violation")]
-    if ok:
-        avg = sum(o["cost_usd"] for o in ok) / len(ok)
+    # 費用は、保存した cost_usd ではなくトークン数から計算し直す（単価を後から足しても、判定をやり直さずに出せるように）
+    missing = missing_prices([c for o in ok for c in o.get("calls") or []])
+    if missing:
+        names = "、".join(sorted(f"{api}/{model}" for api, model in missing))
+        print(f"- 費用: 計算できません（pricing.py の PRICES に単価が無い: {names}）")
+    elif ok:
+        warn_cost = [cost_of(o.get("calls") or []) for o in ok if o.get("is_violation")]
+        safe_cost = [cost_of(o.get("calls") or []) for o in ok if not o.get("is_violation")]
+        avg = (sum(warn_cost) + sum(safe_cost)) / len(ok)
         line = f"- 費用: このデータセットでの 1 投稿あたり平均 {avg:.6f} ドル"
         if warn_cost and safe_cost:
             cw, cs = statistics.mean(warn_cost), statistics.mean(safe_cost)

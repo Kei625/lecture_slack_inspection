@@ -29,7 +29,7 @@
 
 件数が少ない（言語ごとに 42 件、警告すべきは 22 件前後）ので、**率と件数を必ず並べて**報告してください（1 件で率が約 0.045 動きます）。
 
-単価（USD / 100 万トークン）は `docs/research/20261013_detection_model_migration.md` の 6.2 の値です（`promptfoo/harness.py` の `PRICES`）。
+単価（USD / 100 万トークン）は `promptfoo/pricing.py` の `PRICES` にあります。OpenAI は `docs/research/20261013_detection_model_migration.md` の 6.2、Amazon Nova は AWS Price List の東京リージョンの値です。`summarize.py` は、結果に保存されたトークン数から費用を計算し直すので、単価を後から足しても判定のやり直しは要りません。単価の無いモデルは 0 ドルにせず、「計算できません」と表示します。
 
 ---
 
@@ -42,8 +42,10 @@ evals/
 ├── package.json            # promptfoo（版を固定）
 └── promptfoo/
     ├── promptfooconfig.yml # 評価の設定（プロバイダー・アサーション）
+    ├── promptfooconfig.bedrock.yml # Amazon Bedrock 用の設定（プロバイダー以外は同じ）
     ├── provider.py         # promptfoo の Python のプロバイダー。ViolationDetector で 1 投稿を判定する
-    ├── harness.py          # 判定を呼ぶ共通の部分（記録・再試行・失敗の印・費用）
+    ├── harness.py          # 判定を呼ぶ共通の部分（記録・再試行・失敗の印）
+    ├── pricing.py          # モデルの単価と費用の計算
     ├── load_dataset.py     # データセット（CSV / JSONL）→ promptfoo のテストケース（YAML）
     ├── summarize.py        # promptfoo の結果 → 言語別の指標
     ├── datasets/           # 変換したテストケース（.gitignore 済み。commit しない）
@@ -105,6 +107,20 @@ npx promptfoo eval --filter-first-n 5 --no-cache -o output/smoke.json
 - `--share` は使わない（結果に投稿の本文が入るため、外部に送らない）
 - 費用の目安: 新方式で 258 件 × 1 回あたり約 0.14 ドル
 
+### Amazon Bedrock で評価する
+
+OpenAI の API キーは要りません。AWS の認証情報（`AWS_PROFILE` など）とリージョン（`BEDROCK_REGION` か `AWS_REGION`。ベースラインは `ap-northeast-1`）を設定して実行します。
+
+```bash
+OUT=output/bedrock-$(date +%Y%m%d-%H%M%S)   # 計測ごとに別の出力先にする（保存済みのベースラインを上書きしない）
+mkdir -p "$OUT"
+npx promptfoo eval -c promptfooconfig.bedrock.yml --no-cache -o "$OUT/results.json"
+uv run python summarize.py "$OUT/results.json" --csv "$OUT/summary.csv"
+```
+
+- 評価できる方式は `luna`（経路 B）だけ。モデルは `config.model` で変える
+- 費用の目安: 354 件 × 1 回あたり約 0.11 ドル（Nova Lite、東京リージョン）
+
 ### 結果の見方
 
 ```bash
@@ -124,14 +140,15 @@ npx promptfoo view
 
 - 本番のコードは、判定の段が失敗すると黙って「違反なし」を返す（理由は「LLM判定エラー」で始まる）。評価ではこれを「判定の失敗」とし、`harness.py` が最大 2 回まで判定し直す。それでも失敗したものは `error` として記録する
 - Decisions API が一時的なエラー（429・500・502・503・504）を返したときは、予備経路に切り替える前に、同じ経路で最大 3 回再試行する（`Retry-After` があればその秒数、無ければ 3 秒待つ）。評価の結果が API の混雑に左右されないようにするため。503 は OpenAI の資料で「Model temporarily overloaded」（https://developers.openai.com/api/docs/guides/error-codes ）
+- Bedrock では、スロットリング（`ThrottlingException`）のときだけ、1 回の API 呼び出しにつき 2・4・8・16 秒待って最大 4 回呼び直す。待ち時間は判定時間に含まれる。本番のアダプター（`common/bedrock_chat.py`）は再試行しない
 - **本番のコードは再試行しない**（すぐ予備経路に切り替える）。評価の結果は「API が混雑していないとき」の精度で、本番では混雑の分だけ予備経路での判定が混ざる（課題 ISS-33）
 
 ---
 
-## 新しい方式を評価する（例: Amazon Bedrock）
+## 新しい方式を評価する
 
 1. `ViolationDetector` に方式を足す（`DETECTION_MODE` の値を増やす）。今の方式は消さない（既存のテストが OpenAI のクライアントを差し替えて動くため）
-2. `promptfoo/harness.py` の `MODELS` に方式と既定のモデルを足す。OpenAI 以外のクライアントを使う場合は、`get_client()` と呼び出しの記録（トークン数・時間）、`PRICES` も足す
+2. `promptfoo/harness.py` の `MODELS` に方式と既定のモデルを足す。OpenAI 以外のクライアントを使う場合は、`get_client()` と呼び出しの記録（トークン数・時間）、`pricing.py` の `PRICES` も足す
 3. `promptfooconfig.yml` の `providers` に、その方式の行を足す（`label` で区別する）
 4. 同じデータセット・同じ指標（`summarize.py`）で、今の方式と比べる
 
